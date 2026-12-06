@@ -47,3 +47,6 @@ lerna-debug.log*
 # OS System files
 .DS_Store
 Thumbs.db
+.neon
+
+/generated/prisma

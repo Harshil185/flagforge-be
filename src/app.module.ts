@@ -6,6 +6,7 @@ import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProjectsModule } from './projects/projects.module.js';
 import { FlagsModule } from './flags/flags.module.js';
+import { EvaluationModule } from './evaluation/evaluation.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -24,6 +25,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     PrismaModule,
     ProjectsModule,
     FlagsModule,
+    EvaluationModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -1,126 +1,139 @@
 <p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
+  <img src="./public/banner.png" alt="FlagForge Banner" width="760" />
 </p>
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+# FlagForge — Multi-Environment Feature Flag & Canary Rollout Engine
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+A production-structured feature flag and progressive delivery API built with **NestJS, PostgreSQL (Neon), Prisma, TypeScript, Docker, and GitHub Actions**. FlagForge isolates flags across `DEVELOPMENT`, `STAGING`, and `PRODUCTION` environments, authenticates SDK requests via SHA-256 hashed API keys, evaluates attribute targeting rules and deterministic SHA-256 percentage rollouts without N+1 queries, and records every change in a transactional audit trail.
 
-## Description
+- **Live Interactive API Docs (Swagger):** https://flagforge-be.onrender.com/docs
+- **Live Health Check:** https://flagforge-be.onrender.com/health
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+*(Hosted on Render's free tier — the first request after inactivity may take ~30–50 seconds to cold-start.)*
 
-## Project setup
+---
 
-```bash
-$ npm install
+## Architecture
+
+```mermaid
+flowchart LR
+  Admin[Admin API] -->|Prisma $transaction| PG[(Neon PostgreSQL)]
+  Admin -->|Before/After Diff| Audit[(AuditLog Table)]
+  SDK[Client / Backend SDK] -->|x-api-key Header| Guard[ApiKeyGuard SHA-256 Lookup]
+  Guard -->|Authenticated Env| Eval[Evaluation Engine]
+  Eval -->|1 Query WHERE key IN| PG
+  Eval -->|1. Targeting Rules| Rules[EQUALS / IN / ENDS_WITH]
+  Eval -->|2. Fallback| Bucket[SHA-256 Bucket 0..99 < rollout%]
 ```
 
-## Compile and run the project
+---
 
-```bash
-# development
-$ npm run start
+## Core Engineering Highlights
 
-# watch mode
-$ npm run start:dev
+- **Multi-Environment Isolation:** Creating a project atomically provisions `DEVELOPMENT`, `STAGING`, and `PRODUCTION` environments inside a single `prisma.$transaction`, returning plaintext keys once while persisting only SHA-256 hashes (`apiKeyHash`).
+- **Deterministic Canary Bucketing:** Evaluates `parseInt(sha256(flagKey + ':' + userId).slice(0, 8), 16) % 100` so a user never flips buckets across servers or when increasing a rollout from 20% to 50%.
+- **Attribute Targeting Rules:** Supports prioritized `EQUALS`, `IN`, and `ENDS_WITH` rules stored using native PostgreSQL `String[]` arrays.
+- **N+1-Free Batch Evaluation:** `POST /api/evaluate/batch` loads all requested flags and rules for an environment in a single `WHERE key IN (...)` query.
+- **Transactional Audit Trail:** Every project creation, flag toggle, rollout adjustment, and rule change writes an immutable `AuditLog` entry with before/after diffs in the same SQL transaction.
+- **Automated Testing & CI/CD:** Jest unit tests (deterministic hashing & 1,000-user distribution), Supertest E2E suite, GitHub Actions CI, and a multi-stage Alpine `Dockerfile` that runs `prisma migrate deploy` on boot.
 
-# production mode
-$ npm run start:prod
+---
+
+## API Endpoints
+
+| Method | Path | Auth | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | API uptime & live PostgreSQL `SELECT 1` check |
+| `POST` | `/api/projects` | Admin | Create project + auto-provision 3 environments & API keys |
+| `GET` | `/api/projects` | Admin | List projects and environments (keys masked to prefix) |
+| `GET` | `/api/projects/:projectKey/audit-logs` | Admin | View chronological audit trail with before/after diffs |
+| `POST` | `/api/projects/:projectKey/environments/:envType/flags` | Admin | Create a feature flag in an environment |
+| `GET` | `/api/projects/:projectKey/environments/:envType/flags` | Admin | List flags & rules in an environment |
+| `PATCH` | `/api/flags/:flagId` | Admin | Toggle `enabled` or update `rolloutPercentage` (0–100) |
+| `POST` | `/api/flags/:flagId/rules` | Admin | Add a targeting rule (`EQUALS`, `IN`, `ENDS_WITH`) |
+| `DELETE` | `/api/flags/rules/:ruleId` | Admin | Remove a targeting rule |
+| `POST` | `/api/evaluate` | `x-api-key` | Evaluate a single flag for a user context |
+| `POST` | `/api/evaluate/batch` | `x-api-key` | Evaluate multiple flags in one SQL query |
+
+---
+
+## How to Test Live (Zero Setup via Swagger UI)
+
+Open **https://flagforge-be.onrender.com/docs** and run this 2-minute walkthrough:
+
+### 1. Provision a Project & Copy Your Production Key
+Call **`POST /api/projects`** with:
+```json
+{
+  "key": "demo-checkout",
+  "name": "Demo Checkout Platform",
+  "description": "Canary feature flag demo"
+}
+```
+Copy the **`PRODUCTION` `apiKey`** (`ff_prod_...`) from the response.
+
+### 2. Create a Canary Flag & Add a Targeting Rule
+Call **`POST /api/projects/demo-checkout/environments/PRODUCTION/flags`** with:
+```json
+{
+  "key": "new-upi-checkout",
+  "name": "New UPI One-Tap Checkout",
+  "enabled": true,
+  "rolloutPercentage": 25
+}
+```
+Copy the returned flag **`id`**, then call **`POST /api/flags/{flagId}/rules`** with:
+```json
+{
+  "attribute": "plan",
+  "operator": "IN",
+  "values": ["pro", "enterprise"],
+  "priority": 1
+}
 ```
 
-## Run tests
+### 3. Evaluate Flags as an Authenticated SDK
+1. Click the green **Authorize** button (top right of Swagger UI), paste your `ff_prod_...` key, and click **Authorize**.
+2. Call **`POST /api/evaluate`** with a `pro` user (triggers rule override):
+   ```json
+   {
+     "flagKey": "new-upi-checkout",
+     "userId": "user_42",
+     "attributes": { "plan": "pro", "region": "IN" }
+   }
+   ```
+   Returns `"enabled": true, "reason": "RULE_MATCH"`.
+3. Change `"plan"` to `"free"` and execute 3 times — note that **`bucket`** (0–99) is 100% deterministic and never changes.
+4. Call **`POST /api/evaluate/batch`** with:
+   ```json
+   {
+     "flagKeys": ["new-upi-checkout", "dark-mode"],
+     "userId": "user_42",
+     "attributes": { "plan": "free" }
+   }
+   ```
+5. Call **`GET /api/projects/demo-checkout/audit-logs`** to inspect every logged change in reverse chronological order.
+
+---
+
+## Local Setup & Tests
 
 ```bash
-# unit tests
-$ npm run test
+git clone https://github.com/Harshil185/flagforge-be.git
+cd flagforge-be
+npm install
+cp .env.example .env
+# Add your Neon PostgreSQL DATABASE_URL in .env
 
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+npx prisma migrate dev
+npm test
+npm run test:e2e
+npm run start:dev
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### Run with Docker
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+docker build -t flagforge-be .
+docker run -p 4002:4002 --env-file .env flagforge-be
 ```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
-```
-
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).

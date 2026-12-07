@@ -16,7 +16,7 @@ jobs:
                 node-version: 22
                 cache: npm
             - run: npm ci
-            - run: npm prisma generate
+            - run: npx prisma generate
             - run: npm test
             - run: npm run test:e2e
             - run: npm run build
